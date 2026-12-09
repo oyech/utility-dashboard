@@ -178,17 +178,40 @@ async function handleExportExcel(req, res) {
 app.get('/api/export-excel', handleExportExcel);
 app.post('/api/export-excel', handleExportExcel);
 
+// Safely unwrap ExcelJS cell values (formulas, richText, hyperlinks, errors, dates) to SQLite primitives
+function extractCellValue(val) {
+  if (val === undefined || val === null) return null;
+  if (typeof val === 'number') return Number.isFinite(val) ? val : null;
+  if (typeof val === 'string') return val;
+  if (typeof val === 'boolean') return val ? 1 : 0;
+  if (val instanceof Date) return val.toISOString();
+  if (typeof val === 'object') {
+    if ('error' in val) return null;
+    if ('result' in val) return extractCellValue(val.result);
+    if (Array.isArray(val.richText)) {
+      return val.richText.map(part => (part && part.text) || '').join('');
+    }
+    if (typeof val.text === 'string') return val.text;
+    return null;
+  }
+  return String(val);
+}
+
 // Normalize and guard electricity minimum charge calculation during Excel import
-function buildNormalizedBillingRow(period, unitVal, extractVal) {
+function buildNormalizedBillingRow(period, unitRaw, extractVal) {
+  const unwrappedUnit = extractCellValue(unitRaw);
+  if (unwrappedUnit === null || unwrappedUnit === '') return null;
+  const unit = String(unwrappedUnit).trim();
+  if (!unit) return null;
+
   const no = extractVal(1);
   const tower = extractVal(2);
-  const unit = String(unitVal).trim();
   const ownerName = extractVal(4);
   const mcb = extractVal(5);
   const kvaRaw = extractVal(6);
   let note = extractVal(7);
 
-  const kva = Number(kvaRaw);
+  const kva = kvaRaw === null ? NaN : Number(kvaRaw);
   // Skip footer/summary rows that lack a unit note or valid KVA rating
   if (!note && (!Number.isFinite(kva) || kva <= 0)) {
     return null;
@@ -197,6 +220,13 @@ function buildNormalizedBillingRow(period, unitVal, extractVal) {
   const elecStart = extractVal(8);
   const elecEnd = extractVal(9);
   let elecUsage = extractVal(10);
+  if (elecUsage === null && elecStart !== null && elecEnd !== null) {
+    const startNum = Number(elecStart);
+    const endNum = Number(elecEnd);
+    if (Number.isFinite(startNum) && Number.isFinite(endNum)) {
+      elecUsage = endNum - startNum;
+    }
+  }
   let kwhMin = extractVal(11);
   const jamNyala = extractVal(12);
   let elecSubtotal = extractVal(13);
@@ -204,7 +234,14 @@ function buildNormalizedBillingRow(period, unitVal, extractVal) {
 
   const waterStart = extractVal(15);
   const waterEnd = extractVal(16);
-  const waterUsage = extractVal(17);
+  let waterUsage = extractVal(17);
+  if (waterUsage === null && waterStart !== null && waterEnd !== null) {
+    const wStartNum = Number(waterStart);
+    const wEndNum = Number(waterEnd);
+    if (Number.isFinite(wStartNum) && Number.isFinite(wEndNum)) {
+      waterUsage = wEndNum - wStartNum;
+    }
+  }
   const waterM1 = extractVal(18);
   const waterM2 = extractVal(19);
   const waterM3 = extractVal(20);
@@ -217,8 +254,8 @@ function buildNormalizedBillingRow(period, unitVal, extractVal) {
 
   if (Number.isFinite(kva) && kva > 0) {
     const expectedKwhMin = Math.round(40 * kva * 10000) / 10000;
-    const numericUsage = Number(elecUsage);
-    const kwhMinNum = Number(kwhMin);
+    const numericUsage = elecUsage === null ? NaN : Number(elecUsage);
+    const kwhMinNum = kwhMin === null ? NaN : Number(kwhMin);
 
     if (!Number.isFinite(kwhMinNum) || Math.abs(kwhMinNum - expectedKwhMin) > 0.05) {
       kwhMin = expectedKwhMin;
@@ -231,8 +268,8 @@ function buildNormalizedBillingRow(period, unitVal, extractVal) {
       const billableKwh = isMinCharge ? expectedKwhMin : numericUsage;
       const expectedSubtotal = billableKwh * tariff;
       const expectedTotal = expectedSubtotal * 1.024;
-      const subtotalNum = Number(elecSubtotal);
-      const totalNum = Number(elecTotal);
+      const subtotalNum = elecSubtotal === null ? NaN : Number(elecSubtotal);
+      const totalNum = elecTotal === null ? NaN : Number(elecTotal);
 
       if (
         !Number.isFinite(subtotalNum) ||
@@ -310,19 +347,17 @@ app.post('/api/upload', upload.single('file'), async (req, res) => {
       const unitVal = row.getCell(3).value;
       if (!unitVal) return;
 
-      const extractVal = (cellIdx) => {
-        const val = row.getCell(cellIdx).value;
-        if (val && typeof val === 'object' && val.result !== undefined) {
-          return val.result;
-        }
-        return val !== undefined && val !== null ? val : null;
-      };
+      const extractVal = (cellIdx) => extractCellValue(row.getCell(cellIdx).value);
 
       const normalizedRow = buildNormalizedBillingRow(period, unitVal, extractVal);
       if (normalizedRow) {
         rowsToInsert.push(normalizedRow);
       }
     });
+
+    if (rowsToInsert.length === 0) {
+      return res.status(400).json({ error: 'Tidak ada baris unit valid yang ditemukan di worksheet.' });
+    }
 
     const db = await getDb();
     db.exec('BEGIN TRANSACTION');

@@ -61,10 +61,18 @@ async function initDb() {
   const filebuffer = fs.readFileSync(dbPath);
   const db = new SQL.Database(filebuffer);
 
+  const sanitizeParams = (params = []) =>
+    params.map(v => {
+      if (v === undefined || v === null) return null;
+      if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+      if (typeof v === 'object') return null;
+      return v;
+    });
+
   return {
     all(sql, params = []) {
       const stmt = db.prepare(sql);
-      stmt.bind(params);
+      stmt.bind(sanitizeParams(params));
       const rows = [];
       while (stmt.step()) {
         rows.push(stmt.getAsObject());
@@ -73,7 +81,7 @@ async function initDb() {
       return rows;
     },
     run(sql, params = []) {
-      db.run(sql, params);
+      db.run(sql, sanitizeParams(params));
       return { changes: 1 };
     },
     exec(sql) {
