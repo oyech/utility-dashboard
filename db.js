@@ -17,11 +17,12 @@ let dbPromise = null;
 
 async function initDb() {
   const dbPath = findDbPath();
+  const isVercel = Boolean(process.env.VERCEL);
 
   // 1. Try built-in node:sqlite
   try {
     const { DatabaseSync } = require('node:sqlite');
-    const db = new DatabaseSync(dbPath);
+    const db = new DatabaseSync(dbPath, isVercel ? { readOnly: true } : undefined);
     return {
       all(sql, params = []) {
         const stmt = db.prepare(sql);
@@ -33,6 +34,9 @@ async function initDb() {
       },
       exec(sql) {
         return db.exec(sql);
+      },
+      persist() {
+        // node:sqlite writes directly to disk
       }
     };
   } catch (err) {
@@ -74,6 +78,10 @@ async function initDb() {
     },
     exec(sql) {
       db.run(sql);
+    },
+    persist() {
+      if (isVercel) return;
+      fs.writeFileSync(dbPath, Buffer.from(db.export()));
     }
   };
 }

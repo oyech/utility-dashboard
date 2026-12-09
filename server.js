@@ -280,6 +280,11 @@ function buildNormalizedBillingRow(period, unitVal, extractVal) {
 
 // 6. Upload Excel file and import data
 app.post('/api/upload', upload.single('file'), async (req, res) => {
+  if (process.env.VERCEL) {
+    return res.status(400).json({
+      error: 'Upload Excel tidak tersedia di Vercel karena filesystem read-only. Silakan upload di localhost (npm start) lalu commit & push utility.db ke GitHub.'
+    });
+  }
   if (!req.file) {
     return res.status(400).json({ error: 'No file uploaded' });
   }
@@ -287,7 +292,7 @@ app.post('/api/upload', upload.single('file'), async (req, res) => {
   if (!period) {
     return res.status(400).json({ error: 'Period is required (e.g. 2026-11)' });
   }
-  if (!req.file.originalname.endsWith('.xlsx')) {
+  if (!req.file.originalname.toLowerCase().endsWith('.xlsx')) {
     return res.status(400).json({ error: 'Only .xlsx files are supported' });
   }
 
@@ -295,6 +300,9 @@ app.post('/api/upload', upload.single('file'), async (req, res) => {
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.load(req.file.buffer);
     const ws = wb.getWorksheet('ME4a') || wb.worksheets[0];
+    if (!ws) {
+      return res.status(400).json({ error: 'Worksheet tidak ditemukan di file Excel.' });
+    }
 
     const rowsToInsert = [];
     ws.eachRow((row, rowNumber) => {
@@ -333,6 +341,9 @@ app.post('/api/upload', upload.single('file'), async (req, res) => {
       db.run(insertSql, r);
     }
     db.exec('COMMIT');
+    if (typeof db.persist === 'function') {
+      db.persist();
+    }
 
     res.json({ message: `Berhasil mengimpor ${rowsToInsert.length} unit untuk periode ${period}!` });
   } catch (err) {
